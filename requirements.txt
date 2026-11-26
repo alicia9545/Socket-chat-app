@@ -1,0 +1,14 @@
+# Core dependencies
+# No external dependencies needed for basic TCP/UDP socket programming
+
+# Testing dependencies
+pytest>=7.4.0
+pytest-timeout>=2.1.0
+
+# Optional GUI dependencies
+# Uncomment if using the GUI client
+# tkinter is included with Python on most systems
+
+# Development dependencies
+pylint>=2.17.0
+black>=23.3.0

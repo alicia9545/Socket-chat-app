@@ -1,0 +1,28 @@
+{
+  "SecurityGroupName": "tcp-chat-server-sg",
+  "Description": "Security group for TCP Chat Server",
+  "IpPermissions": [
+    {
+      "IpProtocol": "tcp",
+      "FromPort": 5555,
+      "ToPort": 5555,
+      "IpRanges": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow TCP chat traffic from anywhere"
+        }
+      ]
+    },
+    {
+      "IpProtocol": "tcp",
+      "FromPort": 22,
+      "ToPort": 22,
+      "IpRanges": [
+        {
+          "CidrIp": "YOUR_IP_ADDRESS/32",
+          "Description": "Allow SSH from your IP only - REPLACE YOUR_IP_ADDRESS"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+version: '3.8'
+
+services:
+  chat-server:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile
+    container_name: tcp-chat-server
+    ports:
+      - "5555:5555"
+    environment:
+      - CHAT_HOST=0.0.0.0
+      - CHAT_PORT=5555
+      - CHAT_MAX_CLIENTS=10
+      - CHAT_LOG_LEVEL=INFO
+      - CHAT_LOG_TO_FILE=false
+    restart: unless-stopped
+    networks:
+      - chat-network
+
+networks:
+  chat-network:
+    driver: bridge

@@ -13,7 +13,12 @@ from typing import Dict, List, Optional, Tuple, Any
 
 
 # Protocol constants
-MESSAGE_TYPES = ["JOIN", "MESSAGE", "LEAVE", "ERROR", "USER_LIST"]
+MESSAGE_TYPES = [
+    "JOIN", "MESSAGE", "LEAVE", "ERROR", "USER_LIST",
+    "MEDIA_UPLOAD_REQUEST", "MEDIA_UPLOAD_APPROVE", "MEDIA_CHUNK",
+    "MEDIA_COMPLETE", "MEDIA_MESSAGE", "MEDIA_DOWNLOAD_REQUEST",
+    "MEDIA_DOWNLOAD_RESPONSE"
+]
 USERNAME_PATTERN = re.compile(r'^[a-zA-Z0-9_-]+$')
 USERNAME_MIN_LENGTH = 1
 USERNAME_MAX_LENGTH = 20
@@ -233,6 +238,121 @@ def validate_message(message: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
             return False, "USER_LIST users field must be a list"
     
     return True, None
+
+
+def validate_file_extension(filename: str, allowed_extensions: set) -> Tuple[bool, Optional[str]]:
+    """
+    Validate file extension against whitelist.
+    
+    Args:
+        filename: File name to validate
+        allowed_extensions: Set of allowed extensions (e.g., {'.jpg', '.png'})
+        
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    if not filename:
+        return False, "Filename cannot be empty"
+    
+    # Get file extension
+    import os
+    _, ext = os.path.splitext(filename)
+    ext = ext.lower()
+    
+    if not ext:
+        return False, "File has no extension"
+    
+    if ext not in allowed_extensions:
+        return False, f"File type '{ext}' is not allowed"
+    
+    return True, None
+
+
+def validate_media_upload_request(message: dict, allowed_extensions: set, max_size: int) -> Tuple[bool, Optional[str]]:
+    """
+    Validate a MEDIA_UPLOAD_REQUEST message.
+    
+    Args:
+        message: Message dictionary to validate
+        allowed_extensions: Set of allowed file extensions
+        max_size: Maximum file size in bytes
+        
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    # Check required fields
+    required_fields = ["username", "filename", "filesize", "filetype"]
+    for field in required_fields:
+        if field not in message:
+            return False, f"MEDIA_UPLOAD_REQUEST missing required field: {field}"
+    
+    # Validate filename
+    is_valid, error = validate_file_extension(message["filename"], allowed_extensions)
+    if not is_valid:
+        return False, error
+    
+    # Validate file size
+    filesize = message.get("filesize", 0)
+    if not isinstance(filesize, int) or filesize <= 0:
+        return False, "Invalid file size"
+    
+    if filesize > max_size:
+        return False, f"File too large (max {max_size} bytes)"
+    
+    return True, None
+
+
+def validate_media_chunk(message: dict) -> Tuple[bool, Optional[str]]:
+    """
+    Validate a MEDIA_CHUNK message.
+    
+    Args:
+        message: Message dictionary to validate
+        
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    required_fields = ["upload_id", "sequence", "data"]
+    for field in required_fields:
+        if field not in message:
+            return False, f"MEDIA_CHUNK missing required field: {field}"
+    
+    # Validate sequence number
+    sequence = message.get("sequence")
+    if not isinstance(sequence, int) or sequence < 0:
+        return False, "Invalid sequence number"
+    
+    # Validate data is string
+    if not isinstance(message.get("data"), str):
+        return False, "Invalid chunk data"
+    
+    return True, None
+
+
+def sanitize_filename(filename: str) -> str:
+    """
+    Sanitize filename to prevent directory traversal and other attacks.
+    
+    Args:
+        filename: Original filename
+        
+    Returns:
+        Sanitized filename (basename only)
+    """
+    import os
+    # Get basename only (removes path components)
+    safe_name = os.path.basename(filename)
+    
+    # Remove any remaining problematic characters
+    # Allow alphanumeric, dots, hyphens, underscores
+    safe_chars = []
+    for char in safe_name:
+        if char.isalnum() or char in '.-_':
+            safe_chars.append(char)
+        else:
+            safe_chars.append('_')
+    
+    return ''.join(safe_chars)
 
 
 # Example usage and testing

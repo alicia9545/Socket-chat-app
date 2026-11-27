@@ -14,7 +14,8 @@ from typing import Dict, Optional
 from config import Config
 from logger import Logger, LogLevel
 from client_handler import ClientHandler
-from protocol import create_message, validate_username
+from protocol import create_message, validate_username, validate_media_upload_request, validate_media_chunk
+from media_handler import MediaHandler
 
 
 class ChatServer:
@@ -49,6 +50,10 @@ class ChatServer:
         self.clients: Dict[str, ClientHandler] = {}  # username -> handler
         self.clients_lock = Lock()  # Thread-safe access to clients dict
         self.running = False
+        
+        # Initialize media handler
+        self.media_handler = MediaHandler()
+        self.logger.info("Media handler initialized")
         
         # Setup signal handlers for graceful shutdown
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -154,6 +159,18 @@ class ChatServer:
         
         elif msg_type == "LEAVE":
             self._handle_leave(handler)
+        
+        elif msg_type == "MEDIA_UPLOAD_REQUEST":
+            self._handle_media_upload_request(message, handler)
+        
+        elif msg_type == "MEDIA_CHUNK":
+            self._handle_media_chunk(message, handler)
+        
+        elif msg_type == "MEDIA_COMPLETE":
+            self._handle_media_complete(message, handler)
+        
+        elif msg_type == "MEDIA_DOWNLOAD_REQUEST":
+            self._handle_media_download_request(message, handler)
         
         else:
             self.logger.warning(f"Unhandled message type: {msg_type}")
@@ -275,6 +292,185 @@ class ChatServer:
         """Get list of connected usernames"""
         with self.clients_lock:
             return list(self.clients.keys())
+    
+    def _handle_media_upload_request(self, message: dict, handler: ClientHandler):
+        """
+        Handle media upload request.
+        
+        Args:
+            message: MEDIA_UPLOAD_REQUEST message
+            handler: ClientHandler requesting upload
+        """
+        # Ensure user has joined
+        if not handler.username:
+            handler.send_error("Must join before uploading files")
+            return
+        
+        # Validate request
+        is_valid, error = validate_media_upload_request(
+            message, 
+            Config.ALLOWED_EXTENSIONS,
+            Config.MAX_FILE_SIZE
+        )
+        if not is_valid:
+            handler.send_error(error)
+            return
+        
+        # Start upload session
+        success, upload_id, media_id = self.media_handler.start_upload(
+            username=handler.username,
+            filename=message.get('filename'),
+            filesize=message.get('filesize'),
+            filetype=message.get('filetype'),
+            checksum=message.get('checksum')
+        )
+        
+        if success:
+            self.logger.info(f"Upload started: {upload_id} by {handler.username}")
+            # Send approval
+            approve_msg = create_message(
+                "MEDIA_UPLOAD_APPROVE",
+                upload_id=upload_id,
+                media_id=media_id
+            )
+            handler.send_message(approve_msg)
+        else:
+            handler.send_error(upload_id)  # upload_id contains error message on failure
+    
+    def _handle_media_chunk(self, message: dict, handler: ClientHandler):
+        """
+        Handle media chunk upload.
+        
+        Args:
+            message: MEDIA_CHUNK message
+            handler: ClientHandler sending chunk
+        """
+        # Ensure user has joined
+        if not handler.username:
+            handler.send_error("Must join before uploading")
+            return
+        
+        # Validate chunk message
+        is_valid, error = validate_media_chunk(message)
+        if not is_valid:
+            handler.send_error(error)
+            return
+        
+        # Receive chunk
+        upload_id = message.get('upload_id')
+        sequence = message.get('sequence')
+        data = message.get('data')
+        
+        success, error = self.media_handler.receive_chunk(upload_id, sequence, data)
+        
+        if not success:
+            handler.send_error(f"Chunk upload failed: {error}")
+            self.media_handler.cancel_upload(upload_id)
+    
+    def _handle_media_complete(self, message: dict, handler: ClientHandler):
+        """
+        Handle upload completion.
+        
+        Args:
+            message: MEDIA_COMPLETE message
+            handler: ClientHandler completing upload
+        """
+        # Ensure user has joined
+        if not handler.username:
+            handler.send_error("Must join before uploading")
+            return
+        
+        upload_id = message.get('upload_id')
+        if not upload_id:
+            handler.send_error("Missing upload_id")
+            return
+        
+        # Complete upload
+        success, result, filepath = self.media_handler.complete_upload(upload_id)
+        
+        if success:
+            media_id = result
+            media_info = self.media_handler.get_media_info(media_id)
+            
+            self.logger.info(f"Upload completed: {media_id} by {handler.username}")
+            
+            # Send success confirmation to uploader
+            confirm_msg = create_message(
+                "MEDIA_MESSAGE",
+                media_id=media_id,
+                username=handler.username,
+                filename=media_info['original_filename'],
+                filesize=media_info['filesize'],
+                filetype=media_info['filetype'],
+                category=media_info['category']
+            )
+            handler.send_message(confirm_msg)
+            
+            # Broadcast media availability to all clients
+            self.broadcast(confirm_msg)
+        else:
+            handler.send_error(f"Upload failed: {result}")
+    
+    def _handle_media_download_request(self, message: dict, handler: ClientHandler):
+        """
+        Handle media download request.
+        
+        Args:
+            message: MEDIA_DOWNLOAD_REQUEST message
+            handler: ClientHandler requesting download
+        """
+        # Ensure user has joined
+        if not handler.username:
+            handler.send_error("Must join before downloading")
+            return
+        
+        media_id = message.get('media_id')
+        if not media_id:
+            handler.send_error("Missing media_id")
+            return
+        
+        # Prepare download
+        download_info = self.media_handler.prepare_download(media_id)
+        if not download_info:
+            handler.send_error(f"Media not found: {media_id}")
+            return
+        
+        filepath, filesize, filename = download_info
+        
+        self.logger.info(f"Download started: {media_id} by {handler.username}")
+        
+        # Send file in chunks
+        try:
+            total_chunks = 0
+            for sequence, data in self.media_handler.read_file_chunks(filepath, Config.CHUNK_SIZE):
+                chunk_msg = create_message(
+                    "MEDIA_DOWNLOAD_RESPONSE",
+                    media_id=media_id,
+                    sequence=sequence,
+                    data=data,
+                    filename=filename,
+                    filesize=filesize
+                )
+                handler.send_message(chunk_msg)
+                total_chunks += 1
+            
+            # Send completion marker (empty chunk with sequence -1)
+            complete_msg = create_message(
+                "MEDIA_DOWNLOAD_RESPONSE",
+                media_id=media_id,
+                sequence=-1,
+                data="",
+                filename=filename,
+                filesize=filesize,
+                complete=True
+            )
+            handler.send_message(complete_msg)
+            
+            self.logger.info(f"Download completed: {media_id} ({total_chunks} chunks)")
+        
+        except Exception as e:
+            self.logger.error(f"Download error: {e}")
+            handler.send_error(f"Download failed: {e}")
     
     def shutdown(self):
         """Shutdown the server gracefully"""

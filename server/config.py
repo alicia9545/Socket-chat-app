@@ -33,6 +33,51 @@ class Config:
     SERVER_NAME = os.getenv('CHAT_SERVER_NAME', 'TCP Chat Server')
     SERVER_VERSION = '1.0.0'
     
+    # Media upload settings
+    MEDIA_DIR = os.getenv('CHAT_MEDIA_DIR', 'media')
+    MAX_FILE_SIZE = int(os.getenv('CHAT_MAX_FILE_SIZE', 10 * 1024 * 1024))  # 10MB default
+    CHUNK_SIZE = int(os.getenv('CHAT_CHUNK_SIZE', 4096))  # 4KB chunks
+    
+    # Allowed file extensions (lowercase)
+    ALLOWED_EXTENSIONS = {
+        '.jpg', '.jpeg', '.png', '.gif', '.webp',  # Images
+        '.mp4', '.mov', '.avi', '.mkv',  # Videos
+        '.pdf', '.txt', '.docx', '.doc',  # Documents
+        '.zip', '.tar', '.gz'  # Archives
+    }
+    
+    # MIME type mapping for file categories
+    MIME_TYPES = {
+        # Images
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.gif': 'image/gif',
+        '.webp': 'image/webp',
+        # Videos
+        '.mp4': 'video/mp4',
+        '.mov': 'video/quicktime',
+        '.avi': 'video/x-msvideo',
+        '.mkv': 'video/x-matroska',
+        # Documents
+        '.pdf': 'application/pdf',
+        '.txt': 'text/plain',
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        '.doc': 'application/msword',
+        # Archives
+        '.zip': 'application/zip',
+        '.tar': 'application/x-tar',
+        '.gz': 'application/gzip'
+    }
+    
+    # File category mapping
+    MEDIA_CATEGORIES = {
+        'images': {'.jpg', '.jpeg', '.png', '.gif', '.webp'},
+        'videos': {'.mp4', '.mov', '.avi', '.mkv'},
+        'documents': {'.pdf', '.txt', '.docx', '.doc'},
+        'other': {'.zip', '.tar', '.gz'}
+    }
+    
     @classmethod
     def display(cls):
         """Display current configuration"""

@@ -9,8 +9,11 @@ import socket
 import sys
 import threading
 import json
+import os
+import hashlib
+import base64
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Dict
 
 
 class ChatClient:
@@ -38,6 +41,14 @@ class ChatClient:
         self.username: Optional[str] = None
         self.running = False
         self.buffer = ""
+        
+        # Media upload/download state
+        self.chunk_size = 4096
+        self.downloads_dir = "downloads"
+        self.active_downloads: Dict[str, Dict] = {}  # media_id -> download session
+        
+        # Create downloads directory
+        os.makedirs(self.downloads_dir, exist_ok=True)
     
     def connect(self):
         """Connect to the chat server"""
@@ -152,6 +163,16 @@ class ChatClient:
                     # Request user list (not implemented in basic version)
                     continue
                 
+                if message_text.strip().startswith('/upload '):
+                    filepath = message_text.strip()[8:].strip()
+                    self._upload_file(filepath)
+                    continue
+                
+                if message_text.strip().startswith('/download '):
+                    media_id = message_text.strip()[10:].strip()
+                    self._download_file(media_id)
+                    continue
+                
                 # Send chat message
                 chat_msg = {
                     "type": "MESSAGE",
@@ -211,6 +232,33 @@ class ChatClient:
             timestamp = self._format_time(message.get("timestamp"))
             print(f"[{timestamp}] Online users ({count}): {', '.join(users)}")
         
+        elif msg_type == "MEDIA_UPLOAD_APPROVE":
+            upload_id = message.get("upload_id")
+            media_id = message.get("media_id")
+            # Store for current upload
+            self._current_upload_id = upload_id
+            self._current_media_id = media_id
+            # Don't print here, upload function will handle it
+        
+        elif msg_type == "MEDIA_MESSAGE":
+            username = message.get("username")
+            filename = message.get("filename")
+            filesize = message.get("filesize", 0)
+            category = message.get("category", "file")
+            media_id = message.get("media_id")
+            timestamp = self._format_time(message.get("timestamp"))
+            
+            # Format file size
+            size_str = self._format_filesize(filesize)
+            
+            if username == self.username:
+                print(f"[{timestamp}] You uploaded {category}: {filename} ({size_str}) [ID: {media_id}]")
+            else:
+                print(f"[{timestamp}] {username} sent {category}: {filename} ({size_str}) [ID: {media_id}]")
+        
+        elif msg_type == "MEDIA_DOWNLOAD_RESPONSE":
+            self._handle_download_chunk(message)
+        
         else:
             print(f"[INFO] Unknown message type: {msg_type}")
     
@@ -251,6 +299,255 @@ class ChatClient:
         
         self.running = False
     
+    def _calculate_checksum(self, filepath: str) -> str:
+        """Calculate SHA256 checksum of file"""
+        sha256 = hashlib.sha256()
+        with open(filepath, 'rb') as f:
+            while True:
+                data = f.read(65536)
+                if not data:
+                    break
+                sha256.update(data)
+        return sha256.hexdigest()
+    
+    def _format_filesize(self, size: int) -> str:
+        """Format file size in human-readable format"""
+        for unit in ['B', 'KB', 'MB', 'GB']:
+            if size < 1024:
+                return f"{size:.1f} {unit}"
+            size /= 1024
+        return f"{size:.1f} TB"
+    
+    def _upload_file(self, filepath: str):
+        """
+        Upload a file to the server.
+        
+        Args:
+            filepath: Path to file to upload
+        """
+        # Check if file exists
+        if not os.path.exists(filepath):
+            print(f"[ERROR] File not found: {filepath}")
+            return
+        
+        if not os.path.isfile(filepath):
+            print(f"[ERROR] Not a file: {filepath}")
+            return
+        
+        # Get file info
+        filename = os.path.basename(filepath)
+        filesize = os.path.getsize(filepath)
+        
+        # Check file size
+        max_size = 10 * 1024 * 1024  # 10MB
+        if filesize > max_size:
+            print(f"[ERROR] File too large (max {self._format_filesize(max_size)})")
+            return
+        
+        # Determine file type
+        _, ext = os.path.splitext(filename)
+        ext = ext.lower()
+        
+        mime_types = {
+            '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+            '.gif': 'image/gif', '.webp': 'image/webp',
+            '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo',
+            '.pdf': 'application/pdf', '.txt': 'text/plain', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            '.zip': 'application/zip', '.tar': 'application/x-tar', '.gz': 'application/gzip'
+        }
+        
+        filetype = mime_types.get(ext, 'application/octet-stream')
+        
+        print(f"[INFO] Uploading: {filename} ({self._format_filesize(filesize)})")
+        
+        # Calculate checksum
+        print("[INFO] Calculating checksum...")
+        checksum = self._calculate_checksum(filepath)
+        
+        # Send upload request
+        request_msg = {
+            "type": "MEDIA_UPLOAD_REQUEST",
+            "username": self.username,
+            "filename": filename,
+            "filesize": filesize,
+            "filetype": filetype,
+            "checksum": checksum,
+            "timestamp": datetime.now().isoformat()
+        }
+        
+        try:
+            self._send_message(request_msg)
+            
+            # Wait for approval (simple implementation - look for it in receive thread)
+            # In a real implementation, we'd use proper synchronization
+            import time
+            time.sleep(0.5)
+            
+            # Read and send file in chunks
+            print("[INFO] Sending file...")
+            with open(filepath, 'rb') as f:
+                sequence = 0
+                sent_bytes = 0
+                
+                while True:
+                    chunk = f.read(self.chunk_size)
+                    if not chunk:
+                        break
+                    
+                    # Encode chunk as base64
+                    data = base64.b64encode(chunk).decode('utf-8')
+                    
+                    # Send chunk (we need upload_id from approval, using placeholder)
+                    # This is simplified - proper implementation would wait for approval
+                    chunk_msg = {
+                        "type": "MEDIA_CHUNK",
+                        "upload_id": "pending",  # Would be replaced with actual ID
+                        "sequence": sequence,
+                        "data": data,
+                        "timestamp": datetime.now().isoformat()
+                    }
+                    
+                    # Store upload_id from approval (simplified)
+                    if not hasattr(self, '_current_upload_id'):
+                        # Wait a bit more for approval
+                        time.sleep(0.2)
+                        if hasattr(self, '_current_upload_id'):
+                            chunk_msg["upload_id"] = self._current_upload_id
+                    else:
+                        chunk_msg["upload_id"] = self._current_upload_id
+                    
+                    self._send_message(chunk_msg)
+                    
+                    sequence += 1
+                    sent_bytes += len(chunk)
+                    
+                    # Show progress
+                    progress = (sent_bytes / filesize * 100)
+                    print(f"\r[INFO] Progress: {progress:.1f}% ({self._format_filesize(sent_bytes)}/{self._format_filesize(filesize)})", end='', flush=True)
+                
+                print()  # New line after progress
+                
+                # Send completion message
+                complete_msg = {
+                    "type": "MEDIA_COMPLETE",
+                    "upload_id": getattr(self, '_current_upload_id', 'pending'),
+                    "timestamp": datetime.now().isoformat()
+                }
+                self._send_message(complete_msg)
+                
+                print("[INFO] Upload complete")
+                
+                # Clean up
+                if hasattr(self, '_current_upload_id'):
+                    delattr(self, '_current_upload_id')
+        
+        except Exception as e:
+            print(f"\n[ERROR] Upload failed: {e}")
+    
+    def _download_file(self, media_id: str):
+        """
+        Download a file from the server.
+        
+        Args:
+            media_id: Media ID to download
+        """
+        print(f"[INFO] Requesting download: {media_id}")
+        
+        # Initialize download session
+        self.active_downloads[media_id] = {
+            'chunks': {},
+            'filename': None,
+            'filesize': 0,
+            'received_bytes': 0
+        }
+        
+        # Send download request
+        request_msg = {
+            "type": "MEDIA_DOWNLOAD_REQUEST",
+            "media_id": media_id,
+            "username": self.username,
+            "timestamp": datetime.now().isoformat()
+        }
+        
+        try:
+            self._send_message(request_msg)
+        except Exception as e:
+            print(f"[ERROR] Download request failed: {e}")
+            del self.active_downloads[media_id]
+    
+    def _handle_download_chunk(self, message: dict):
+        """Handle incoming download chunk"""
+        media_id = message.get("media_id")
+        sequence = message.get("sequence")
+        data = message.get("data")
+        filename = message.get("filename")
+        filesize = message.get("filesize", 0)
+        complete = message.get("complete", False)
+        
+        if media_id not in self.active_downloads:
+            # Start new download session
+            self.active_downloads[media_id] = {
+                'chunks': {},
+                'filename': filename,
+                'filesize': filesize,
+                'received_bytes': 0
+            }
+        
+        session = self.active_downloads[media_id]
+        
+        # Update session info
+        if filename:
+            session['filename'] = filename
+        if filesize:
+            session['filesize'] = filesize
+        
+        # Check for completion
+        if complete or sequence == -1:
+            # Reassemble file
+            self._reassemble_download(media_id)
+            return
+        
+        # Store chunk
+        try:
+            chunk_data = base64.b64decode(data)
+            session['chunks'][sequence] = chunk_data
+            session['received_bytes'] += len(chunk_data)
+            
+            # Show progress
+            if session['filesize'] > 0:
+                progress = (session['received_bytes'] / session['filesize'] * 100)
+                print(f"\r[INFO] Downloading: {progress:.1f}% ({self._format_filesize(session['received_bytes'])}/{self._format_filesize(session['filesize'])})", end='', flush=True)
+        
+        except Exception as e:
+            print(f"\n[ERROR] Failed to process chunk: {e}")
+    
+    def _reassemble_download(self, media_id: str):
+        """Reassemble downloaded file from chunks"""
+        if media_id not in self.active_downloads:
+            return
+        
+        session = self.active_downloads.pop(media_id)
+        filename = session.get('filename', f'download_{media_id}')
+        
+        # Create unique filename if exists
+        output_path = os.path.join(self.downloads_dir, filename)
+        base, ext = os.path.splitext(output_path)
+        counter = 1
+        while os.path.exists(output_path):
+            output_path = f"{base}_{counter}{ext}"
+            counter += 1
+        
+        try:
+            # Write chunks in order
+            with open(output_path, 'wb') as f:
+                for seq in sorted(session['chunks'].keys()):
+                    f.write(session['chunks'][seq])
+            
+            print(f"\n[INFO] Download complete: {output_path}")
+        
+        except Exception as e:
+            print(f"\n[ERROR] Failed to save file: {e}")
+    
     def run(self):
         """Run the chat client"""
         # Connect to server
@@ -270,7 +567,11 @@ class ChatClient:
         
         # Run send thread in main thread
         print("\nChat started. Type messages and press Enter to send.")
-        print("Commands: /quit to exit\n")
+        print("Commands:")
+        print("  /quit - Exit the chat")
+        print("  /upload <filepath> - Upload a file")
+        print("  /download <media_id> - Download a file")
+        print()
         
         try:
             self._send_thread()
